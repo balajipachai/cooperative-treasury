@@ -6,6 +6,14 @@ across whoever the *current* registered members are, by a share they can see and
 together — no snapshot-at-deploy-time hardcoding, no member paid twice, no removed
 member paid again, and no leftover money stuck with nowhere to go.
 
+## Deployed on Base Sepolia
+
+| Contract | Address | Verified source |
+|---|---|---|
+| `CooperativeTreasury` | [`0x8F8fD841eEC687353cca0e98071eBC72Db7c1961`](https://sepolia.basescan.org/address/0x8f8fd841eec687353cca0e98071ebc72db7c1961) | [Basescan](https://sepolia.basescan.org/address/0x8f8fd841eec687353cca0e98071ebc72db7c1961#code) |
+
+Deployed with zero initial members — register members afterward via `addMember`.
+
 ## The problem
 
 Sixteen Warli painters near Palghar sell through a local aggregator who collects buyer
@@ -129,6 +137,29 @@ forge script script/DeployCooperativeTreasury.s.sol:DeployCooperativeTreasury \
 
 Base Sepolia chain ID is `84532`; get testnet ETH from a
 [Base Sepolia faucet](https://docs.base.org/tools/network-faucets).
+
+### Re-verifying a contract after deployment
+
+If `--verify` fails or needs to be re-run later, verify manually with the deployed
+address and the exact constructor args used at deploy time (visible in
+`broadcast/DeployCooperativeTreasury.s.sol/84532/run-latest.json`):
+
+```shell
+source .env
+CTOR_ARGS=$(cast abi-encode "constructor(address,address,address[],uint256[])" \
+  <COOP_ADMIN_ADDRESS> <PROTOCOL_ADDRESS> "[<INITIAL_MEMBERS>]" "[<INITIAL_SHARES>]")
+
+forge verify-contract <DEPLOYED_ADDRESS> src/CooperativeTreasury.sol:CooperativeTreasury \
+  --chain 84532 \
+  --etherscan-api-key "$ETHERSCAN_API_KEY" \
+  --constructor-args "$CTOR_ARGS" \
+  --watch
+```
+
+`foundry.toml`'s `[etherscan]` table intentionally has no `url` field — Etherscan API V2
+is a single endpoint keyed by chain id, and Foundry resolves it automatically. A
+hardcoded per-chain V1 URL (e.g. `https://api-sepolia.basescan.org/api`) is deprecated
+and returns `NOTOK`.
 
 ## Interacting via `cast`
 

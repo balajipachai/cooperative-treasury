@@ -7,6 +7,9 @@ libs = ["lib"]
 base_sepolia = "${BASE_SEPOLIA_RPC_URL}"
 
 [etherscan]
-base_sepolia = { key = "${ETHERSCAN_API_KEY}", chain = 84532, url = "https://api-sepolia.basescan.org/api" }
+# No explicit `url` — Etherscan API V2 is a single unified endpoint keyed by chain id,
+# and Foundry resolves it automatically for known chains. A hardcoded per-chain V1 URL
+# (e.g. https://api-sepolia.basescan.org/api) is deprecated and now returns NOTOK.
+base_sepolia = { key = "${ETHERSCAN_API_KEY}", chain = 84532 }
 
 # See more config options https://github.com/foundry-rs/foundry/blob/master/crates/config/README.md#all-options
