@@ -128,10 +128,7 @@ contract CooperativeTreasury is AccessControl, ReentrancyGuard {
     ///      assignment. `accruedBalance` is read and rewritten unchanged, so a
     ///      previously-removed member's unwithdrawn balance survives re-registration.
     /// @return newTotal `currentTotal + shares`, to be persisted by the caller.
-    function _registerMember(address member, uint256 shares, uint256 currentTotal)
-        internal
-        returns (uint256 newTotal)
-    {
+    function _registerMember(address member, uint256 shares, uint256 currentTotal) internal returns (uint256 newTotal) {
         if (member == address(0)) revert ZeroAddress();
         if (shares == 0) revert ZeroShares();
 

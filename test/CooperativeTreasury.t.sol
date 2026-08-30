@@ -242,9 +242,7 @@ contract CooperativeTreasuryTest is Test {
         assertGt(remainder, 0);
     }
 
-    function testFuzz_DistributeNeverLosesWei(uint256 amount, uint16 sharesA, uint16 sharesB, uint16 sharesC)
-        public
-    {
+    function testFuzz_DistributeNeverLosesWei(uint256 amount, uint16 sharesA, uint16 sharesB, uint16 sharesC) public {
         amount = bound(amount, 1, 1000 ether);
         sharesA = uint16(bound(sharesA, 1, 3333));
         sharesB = uint16(bound(sharesB, 1, 3333));
