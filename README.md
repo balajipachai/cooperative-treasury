@@ -42,7 +42,9 @@ struct Member {
 `shares` is a raw basis-point integer, **not** a percentage: a member with `shares ==
 625` holds 6.25%. `totalShares` is the sum of every currently active member's shares and
 can never exceed `TOTAL_SHARES_DENOMINATOR = 10_000` — enforced on every `addMember` and
-`updateMemberShares` call.
+`updateMemberShares` call. Removing a member redistributes their departed shares
+pro-rata across the remaining members (see below), so `totalShares` stays fixed at
+whatever it was before removal instead of shrinking.
 
 ### Roles
 
@@ -59,7 +61,7 @@ of the **current** `totalShares` — not a hardcoded 10,000 — then routes any 
 `protocolAccruedBalance`. Nothing is ever pushed to a member's wallet during this step;
 members withdraw for themselves via `withdraw()`.
 
-### Worked example — auto-absorption on removal
+### Worked example — pro-rata redistribution on removal
 
 Four members, 2,500 bps (25%) each, `totalShares = 10,000`:
 
@@ -67,18 +69,21 @@ Four members, 2,500 bps (25%) each, `totalShares = 10,000`:
 Payment #1: 400 ETH -> Alice 100, Bob 100, Carol 100, Dave 100
 ```
 
-Dave is removed mid-cycle. `totalShares` drops to 7,500 — **nobody's stored `shares`
-number changes**, but the split denominator shrinks:
+Dave is removed mid-cycle. His 2,500 bps is reassigned pro-rata across the three
+remaining members — each held an equal share of the surviving pool, so each absorbs an
+equal slice of Dave's departed shares (any integer-division remainder lands on the last
+member processed): Alice, Bob, and Carol each rise from 2,500 to ~3,333 bps.
+`totalShares` stays fixed at 10,000 — it never shrinks, satisfying the "shares always
+sum to a fixed denominator" invariant on every add, remove, and update:
 
 ```
-Payment #2: 300 ETH, split by shares/totalShares (2500/7500 each) ->
-  Alice += 100, Bob += 100, Carol += 100 (Dave gets 0, forever)
+Payment #2: 300 ETH, split by each member's new shares/10,000 ->
+  Alice += ~100, Bob += ~100, Carol += ~100 (Dave gets 0, forever)
 ```
 
-Dave's 25% is auto-absorbed pro-rata by the remaining three members purely because the
-denominator shrank — no rebalance call is needed. `getMemberSharePercentageBps` reflects
-this effective percentage (now 33.3% each) even though the raw `shares` field still
-reads 2,500 for each.
+No rebalance call is needed — `removeMember` performs the redistribution atomically. If
+the removed member was the *only* active member, there's nobody left to absorb their
+shares and `totalShares` correctly drops to 0.
 
 ### Worked example — rounding remainder
 
@@ -98,8 +103,10 @@ or lost, just parked with the protocol until membership exists again.
 - **Removed members keep past earnings**: `removeMember` never touches `accruedBalance`
   — money already earned before removal is the member's money and remains withdrawable
   via `withdraw()`, which is keyed off balance, not `isActive`.
-- **O(1) member removal**: `memberList` uses swap-and-pop with an index mapping, so
-  removing a member doesn't scan the array.
+- **Member list removal is O(1)**: `memberList` uses swap-and-pop with an index mapping,
+  so removing an address from the list doesn't scan the array. `removeMember` as a whole
+  is still O(n) in the remaining member count, because it walks every surviving member
+  once to redistribute the departed shares pro-rata (see above).
 
 ## Build & test
 
@@ -109,8 +116,9 @@ forge test -vvv
 ```
 
 The suite (`test/CooperativeTreasury.t.sol`) covers a member joining and leaving
-mid-cycle, admin-gating, pull-only distribution, rounding-remainder accounting, the
-fixed-share-denominator invariant, double-withdrawal prevention (including a reentrancy
+mid-cycle (including that departed shares are redistributed pro-rata and `totalShares`
+never drops below the fixed denominator), admin-gating, pull-only distribution,
+rounding-remainder accounting, double-withdrawal prevention (including a reentrancy
 attack), and a fuzz test asserting no wei is ever lost across randomized splits.
 
 ## Deploy to Base Sepolia
