@@ -118,9 +118,23 @@ contract CooperativeTreasuryTest is Test {
         assertEq(carolAfter1, 100 ether);
         assertEq(daveAfter1, 100 ether);
 
-        // Dave leaves mid-cycle.
+        // Dave leaves mid-cycle. His 2500 bps is redistributed pro-rata to the
+        // remaining members instead of shrinking the denominator, so totalShares stays
+        // fixed at the full 10,000 bps (criterion 6).
         _removeMember(dave);
-        assertEq(treasury.totalShares(), 7500);
+        assertEq(treasury.totalShares(), DENOM);
+
+        (uint256 aliceShares,,) = treasury.getMember(alice);
+        (uint256 bobShares,,) = treasury.getMember(bob);
+        (uint256 carolShares,,) = treasury.getMember(carol);
+        assertEq(
+            aliceShares + bobShares + carolShares, DENOM, "redistributed shares must still sum to the fixed denominator"
+        );
+        // Alice/Bob/Carol held an equal 1/3 of the surviving pool before removal, so
+        // each absorbs an equal share of Dave's departed 2500 bps (mod rounding).
+        assertApproxEqAbs(aliceShares, 3333, 1);
+        assertApproxEqAbs(bobShares, 3333, 1);
+        assertApproxEqAbs(carolShares, 3333, 1);
 
         _pay(300 ether);
 
@@ -129,15 +143,12 @@ contract CooperativeTreasuryTest is Test {
         assertEq(daveAfter2, daveAfter1, "removed member must not accrue from future splits");
         assertFalse(daveActive);
 
-        // Alice/Bob/Carol auto-absorb Dave's departed share pro-rata: each now gets
-        // 2500/7500 of the payment instead of 2500/10000.
         (, uint256 aliceAfter2,) = treasury.getMember(alice);
         (, uint256 bobAfter2,) = treasury.getMember(bob);
         (, uint256 carolAfter2,) = treasury.getMember(carol);
-        uint256 expectedIncrement = (300 ether * 2500) / 7500; // 100 ether
-        assertEq(aliceAfter2, aliceAfter1 + expectedIncrement);
-        assertEq(bobAfter2, bobAfter1 + expectedIncrement);
-        assertEq(carolAfter2, carolAfter1 + expectedIncrement);
+        assertEq(aliceAfter2, aliceAfter1 + (300 ether * aliceShares) / DENOM);
+        assertEq(bobAfter2, bobAfter1 + (300 ether * bobShares) / DENOM);
+        assertEq(carolAfter2, carolAfter1 + (300 ether * carolShares) / DENOM);
 
         // Full accounting: every wei of payment #2 landed somewhere.
         uint256 totalIncrements = (aliceAfter2 - aliceAfter1) + (bobAfter2 - bobAfter1) + (carolAfter2 - carolAfter1);
@@ -291,6 +302,29 @@ contract CooperativeTreasuryTest is Test {
         treasury.updateMemberShares(alice, 5001);
     }
 
+    function test_RemoveMember_KeepsTotalSharesFixedAtDenominator() public {
+        _addMember(alice, 5000);
+        _addMember(bob, 3000);
+        _addMember(carol, 2000);
+        assertEq(treasury.totalShares(), DENOM);
+
+        _removeMember(bob);
+        assertEq(
+            treasury.totalShares(), DENOM, "removing a member must not shrink totalShares below the fixed denominator"
+        );
+
+        (uint256 aliceShares,,) = treasury.getMember(alice);
+        (uint256 carolShares,,) = treasury.getMember(carol);
+        assertEq(aliceShares + carolShares, DENOM);
+    }
+
+    function test_RemoveLastActiveMember_TotalSharesDropsToZero() public {
+        _addMember(alice, DENOM);
+        _removeMember(alice);
+        // Nobody remains to absorb Alice's departed shares.
+        assertEq(treasury.totalShares(), 0);
+    }
+
     function test_RevertWhen_AddingDuplicateMember() public {
         _addMember(alice, 1000);
         vm.prank(admin);
@@ -411,8 +445,12 @@ contract CooperativeTreasuryTest is Test {
         assertEq(treasury.getMemberSharePercentageBps(bob), 7500);
 
         _removeMember(bob);
-        // Alice now effectively holds 100% even though her raw `shares` field is still 2500.
-        assertEq(treasury.getMemberSharePercentageBps(alice), 10_000);
+        // Bob's departed 7500 bps is redistributed entirely to Alice, the only
+        // remaining member, so her raw `shares` field itself rises to the full
+        // denominator (not just her effective percentage).
+        (uint256 aliceShares,,) = treasury.getMember(alice);
+        assertEq(aliceShares, DENOM);
+        assertEq(treasury.getMemberSharePercentageBps(alice), DENOM);
         assertEq(treasury.getAllMembers().length, 1);
     }
 

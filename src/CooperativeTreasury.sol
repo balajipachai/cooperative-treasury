@@ -11,11 +11,12 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 /// @dev Shares are plain integers denominated in basis points (bps) out of
 ///      TOTAL_SHARES_DENOMINATOR — e.g. a member with `shares == 625` holds 6.25% of
 ///      totalShares, NOT 625%. `totalShares` is the sum of every currently active
-///      member's `shares` and is capped at TOTAL_SHARES_DENOMINATOR, but a split always
-///      divides by the CURRENT `totalShares`, not the fixed cap. That means when a
-///      member is removed, their bps are automatically absorbed pro-rata by whoever
-///      remains active — no separate rebalance call is needed, and every payment is
-///      always fully distributed among currently active members.
+///      member's `shares` and is capped at TOTAL_SHARES_DENOMINATOR. Removing a member
+///      redistributes their departed shares pro-rata across the remaining active
+///      members (see removeMember) instead of shrinking the denominator, so
+///      totalShares stays fixed at whatever it was before removal — the sum of active
+///      members' shares never drifts below the fixed denominator, and no separate
+///      rebalance call is ever needed.
 contract CooperativeTreasury is AccessControl, ReentrancyGuard {
     /// @notice Role permitted to add, remove, and re-share cooperative members.
     bytes32 public constant COOPERATIVE_ADMIN_ROLE = keccak256("COOPERATIVE_ADMIN_ROLE");
@@ -148,17 +149,25 @@ contract CooperativeTreasury is AccessControl, ReentrancyGuard {
         emit MemberAdded(member, shares);
     }
 
-    /// @notice Removes a member so they receive no share of any future payment split.
+    /// @notice Removes a member and redistributes their departed shares pro-rata across
+    ///         the remaining active members, so totalShares stays fixed at whatever it
+    ///         was before removal instead of shrinking.
     /// @dev Deliberately does NOT touch accruedBalance: money already earned from splits
     ///      that happened while this member was active is the member's money, not the
     ///      cooperative's or the protocol's, so it must remain withdrawable. withdraw()
     ///      is keyed off accruedBalance rather than isActive for exactly this reason.
+    ///
+    ///      Redistribution walks every remaining active member once — O(n) in
+    ///      memberList length, unlike the O(1) list removal itself — to compute and
+    ///      write each member's new pro-rata share; see _redistributeShares. If the
+    ///      removed member was the only active member, there is nobody left to absorb
+    ///      their shares and totalShares correctly drops to 0.
     /// @param member Address to deactivate. Must currently be active.
     function removeMember(address member) external onlyRole(COOPERATIVE_ADMIN_ROLE) {
         Member memory m = members[member];
         if (!m.isActive) revert MemberNotActive(member);
 
-        totalShares -= m.shares;
+        uint256 removedShares = m.shares;
 
         m.shares = 0;
         m.isActive = false;
@@ -166,7 +175,50 @@ contract CooperativeTreasury is AccessControl, ReentrancyGuard {
 
         _removeFromMemberList(member);
 
+        uint256 remainingTotal = totalShares - removedShares;
+        if (remainingTotal > 0) {
+            _redistributeShares(removedShares, remainingTotal);
+        } else {
+            totalShares = 0;
+        }
+
         emit MemberRemoved(member);
+    }
+
+    /// @dev Reassigns `sharesToRedistribute` (the departed member's former shares)
+    ///      across every address currently in memberList, proportional to each
+    ///      member's existing share of `remainingTotalBefore` (totalShares as it stood
+    ///      immediately before the removed member's shares were subtracted out). The
+    ///      last member visited absorbs whatever integer-division rounding left over,
+    ///      instead of a separately-tracked remainder, so the amounts handed out here
+    ///      always sum to exactly `sharesToRedistribute` — totalShares itself is left
+    ///      untouched by this function because that sum is conserved automatically.
+    /// @param sharesToRedistribute The removed member's former basis-point shares.
+    /// @param remainingTotalBefore Sum of the remaining active members' shares,
+    ///        i.e. totalShares immediately after subtracting sharesToRedistribute.
+    function _redistributeShares(uint256 sharesToRedistribute, uint256 remainingTotalBefore) internal {
+        uint256 distributed = 0;
+        uint256 len = memberList.length;
+        uint256 lastIdx = len - 1;
+        for (uint256 i = 0; i < len;) {
+            address account = memberList[i];
+            uint256 oldShares = members[account].shares;
+
+            uint256 add = i == lastIdx
+                ? sharesToRedistribute - distributed
+                : (sharesToRedistribute * oldShares) / remainingTotalBefore;
+
+            if (add > 0) {
+                uint256 newShares = oldShares + add;
+                members[account].shares = newShares;
+                distributed += add;
+                emit MemberSharesUpdated(account, oldShares, newShares);
+            }
+
+            unchecked {
+                ++i;
+            }
+        }
     }
 
     /// @notice Updates an active member's share of future payments.
@@ -328,12 +380,13 @@ contract CooperativeTreasury is AccessControl, ReentrancyGuard {
         return (m.shares, m.accruedBalance, m.isActive);
     }
 
-    /// @notice Returns a member's current EFFECTIVE share of payments, in basis points
-    ///         out of TOTAL_SHARES_DENOMINATOR, computed against the current totalShares.
-    /// @dev This differs from the raw `shares` field whenever totalShares <
-    ///      TOTAL_SHARES_DENOMINATOR (e.g. right after another member was removed): the
-    ///      raw field is unchanged, but the effective percentage rises to reflect
-    ///      auto-absorption of the departed member's capacity.
+    /// @notice Returns a member's current share of payments, in basis points out of
+    ///         TOTAL_SHARES_DENOMINATOR, computed against the current totalShares.
+    /// @dev Equal to the raw `shares` field whenever totalShares == TOTAL_SHARES_DENOMINATOR
+    ///      (the normal case, since removeMember redistributes departed shares to keep
+    ///      totalShares fixed). Only diverges from the raw field when totalShares is
+    ///      genuinely below the denominator — e.g. not all bps have been allocated yet,
+    ///      or the last active member was just removed and totalShares dropped to 0.
     function getMemberSharePercentageBps(address member) external view returns (uint256) {
         if (totalShares == 0) return 0;
         return (members[member].shares * TOTAL_SHARES_DENOMINATOR) / totalShares;
